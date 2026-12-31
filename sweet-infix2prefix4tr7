@@ -1,0 +1,8 @@
+#!/bin/bash
+# The parser of Scheme+ for TR7 : sweet-infix2prefix4tr7 [--verbose] [--prefix] [-I directory] program+.scm > program.scm
+# It runs lib/sweet-infix2prefix4tr7.scm (made by make) with the tr7i of the last make (.tr7) , or the one of $TR7
+export SCHEME_PLUS_TR7_HOME=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+[ -f "$SCHEME_PLUS_TR7_HOME/lib/sweet-infix2prefix4tr7.scm" ] || { echo "sweet-infix2prefix4tr7 : run make in $SCHEME_PLUS_TR7_HOME before" >&2; exit 1; }
+L=$SCHEME_PLUS_TR7_HOME/lib
+S=${TR7:-$(cat "$SCHEME_PLUS_TR7_HOME/.tr7" 2>/dev/null)}
+exec "${S:-tr7i}" "$L/scheme+.scm" "$L/parser.scm" "$L/tables.scm" -1 "$L/sweet-infix2prefix4tr7.scm" "$@" < /dev/null

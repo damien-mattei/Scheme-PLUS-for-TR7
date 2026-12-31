@@ -1,0 +1,214 @@
+--- a/tr7.c	2026-12-31 02:34:43.223833082 +0100
++++ b/tr7.c	2026-12-31 02:34:43.226311597 +0100
+@@ -441,6 +441,7 @@
+ * Get the standards headers
+ */
+ #include <string.h>
++#include <stddef.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <limits.h>
+@@ -1652,6 +1653,8 @@
+ 
+    const char *strings[__Tr7_StrID_Count__];
+    tr7_t datums;        /* handling references when reading s-expr */
++   tr7_t called_prog;   /* program being called, known by GC before its frame exists */
++   tr7_t called_link;   /* upper frame of the program being called */
+ #if USE_TR7_DEBUG && DEBUG_LINES
+    int last_line;       /* last readen line or start of line_starts */
+    tr7_t line_starts;   /* a-list of starts of lines */
+@@ -2257,7 +2260,7 @@
+       goto mark_cell_next;
+ 
+    case Tr7_Head_Kind_Continuation:
+-      exmark = 2 + TR7_HEAD_VALUE(TR7_CELL_HEAD(cell));
++      exmark = 3 + TR7_HEAD_VALUE(TR7_CELL_HEAD(cell)); /* dynawind, params, noper and the stack */
+       break;
+ 
+ #if USE_SCHEME_LAZY
+@@ -2267,11 +2270,14 @@
+ #endif
+ 
+    case Tr7_Head_Kind_Parameter:
++      exmark = 2;
++      break;
++
+    case Tr7_Head_Kind_Lambda:
+ #if USE_SCHEME_CASE_LAMBDA
+    case Tr7_Head_Kind_Case_Lambda:
+ #endif
+-      exmark = 2;
++      exmark = NCELL_OF_TYPE(struct tr7_closure) - 1; /* with the tag, if any */
+       break;
+ 
+    case Tr7_Head_Kind_Transform:
+@@ -2290,7 +2296,7 @@
+       break;
+ 
+    case Tr7_Head_Kind_Program:
+-      extend = TR7_CELL_VECTOR_LENGTH(cell);
++      extend = 1 + TR7_CELL_VECTOR_LENGTH(cell); /* with the head */
+       exmark = TR7_TO_UINT(TR7_CELL_VECTOR_ITEM(cell, Program_Idx_Code));
+       goto mark_cell_next;
+    }
+@@ -2397,7 +2403,7 @@
+       goto mark_cell_next;
+ 
+    case Tr7_Head_Kind_Continuation:
+-      exmark = 2 + TR7_HEAD_VALUE(TR7_CELL_HEAD(cell));
++      exmark = 3 + TR7_HEAD_VALUE(TR7_CELL_HEAD(cell)); /* dynawind, params, noper and the stack */
+       break;
+ 
+ #if USE_SCHEME_LAZY
+@@ -2407,11 +2413,14 @@
+ #endif
+ 
+    case Tr7_Head_Kind_Parameter:
++      exmark = 2;
++      break;
++
+    case Tr7_Head_Kind_Lambda:
+ #if USE_SCHEME_CASE_LAMBDA
+    case Tr7_Head_Kind_Case_Lambda:
+ #endif
+-      exmark = 2;
++      exmark = NCELL_OF_TYPE(struct tr7_closure) - 1; /* with the tag, if any */
+       break;
+ 
+    case Tr7_Head_Kind_Transform:
+@@ -2430,7 +2439,7 @@
+       break;
+ 
+    case Tr7_Head_Kind_Program:
+-      extend = TR7_CELL_VECTOR_LENGTH(cell);
++      extend = 1 + TR7_CELL_VECTOR_LENGTH(cell); /* with the head */
+       exmark = TR7_TO_UINT(TR7_CELL_VECTOR_ITEM(cell, Program_Idx_Code));
+       goto mark_cell_next;
+    }
+@@ -2662,6 +2671,9 @@
+       freecells_queue(tsc, tsc->firstfree, tsc->nsuccfrees);
+       rnf = (unsigned)fc->count - n;
+       *pfc = fc->next;
++      if (tsc->freestail == fc) /* the last block is taken: no more the tail */
++         tsc->freestail = pfc == &tsc->freeshead ? NULL
++                        : (freecells_t*)((char*)pfc - offsetof(freecells_t, next));
+       res = (tr7_cell_t)fc;
+    }
+    if (rnf < FREECELL_MIN_SUCC)
+@@ -2704,6 +2716,8 @@
+    tr7_mark(tsc, tsc->loadport);
+    tr7_mark(tsc, tsc->loadenv);
+    tr7_mark(tsc, tsc->datums);
++   tr7_mark(tsc, tsc->called_prog);
++   tr7_mark(tsc, tsc->called_link);
+ #if USE_TR7_DEBUG && DEBUG_LINES
+    tr7_mark(tsc, tsc->read_file);
+    tr7_mark(tsc, tsc->read_lines);
+@@ -3898,6 +3912,7 @@
+    char *mem = memalloc(tsc, length + 1);
+    if (!mem)
+       return TR7_NIL;
++   mem[length] = 0; /* string->number reads up to the zero */
+    return make_string(tsc, mem, length, 1);
+ }
+ /*
+@@ -4141,10 +4156,14 @@
+ */
+ static tr7_t alloc_vector(tr7_engine_t tsc, size_t len)
+ {
++   size_t idx;
+    tr7_vector_t vec = get_cells(tsc, 1 + len, 0);
+    if (vec == NULL)
+       return TR7_NIL;
+    TR7_CELL_HEAD(vec) = TR7_MAKE_HEAD(len, Tr7_Head_Kind_Vector);
++   /* the items must be valid for the GC that the next allocations may start */
++   for (idx = 0 ; idx < len ; idx++)
++      vec->items[idx] = TR7_VOID;
+    return push_recent_cell(tsc, vec);
+ }
+ /*
+@@ -4387,7 +4406,10 @@
+       return TR7_FALSE;
+    /* create */
+    s = make_symbol(tsc, name, length, copy);
+-   TR7_ITEM_VECTOR(tsc->symbols_set, index) = TR7_CONS2(tsc, s, h);
++   x = TR7_CONS2(tsc, s, TR7_NIL);
++   /* link after the allocations: a GC may purge the symbols of the list */
++   TR7_CDR(x) = TR7_ITEM_VECTOR(tsc->symbols_set, index);
++   TR7_ITEM_VECTOR(tsc->symbols_set, index) = x;
+    return s;
+ }
+ /*
+@@ -5680,7 +5702,7 @@
+ #if USE_TR7_DEBUG
+    BOX_ITEM(box, 1) = symbol;
+ #endif
+-   return FROM_BOX(box);
++   return push_recent_cell(tsc, box); /* the callers allocate before linking it */
+ }
+ /*
+ * Creates a new item in the environment 'env' for the 'symbol' and the 'value'
+@@ -6294,6 +6316,8 @@
+    items = data_stack_enter_safe(tsc, count);
+    if (items == NULL)
+       return -1;
++   for (idx = 0 ; idx < count ; idx++) /* valid for the GC */
++      items[idx] = TR7_VOID;
+ 
+    /* create the record descriptor */
+    recdesc = mk_record_desc(tsc, typename, parent, field_count);
+@@ -16585,6 +16609,11 @@
+    tr7_t frame;
+    tr7_vector_t vfra, vprog;
+ 
++   /* in a tail call, prog and link may be only known here: keep them for the
++      GC that the allocations below may start */
++   tsc->called_prog = prog;
++   tsc->called_link = link;
++
+    /* the program as a vector */
+    vprog = TR7_TO_VECTOR(prog);
+    nlocals = (int)TR7_TO_INT(TR7_VECTOR_ITEM(vprog, Program_Idx_nLocals));
+@@ -18246,7 +18275,6 @@
+       prog = TR7_NIL;
+    else {
+       TR7_CELL_HEAD(vprog) = TR7_MAKE_HEAD(ncells, Tr7_Head_Kind_Program);
+-      prog = push_recent_cell(tsc, vprog);
+       TR7_VECTOR_ITEM(vprog, Program_Idx_Code) = TR7_FROM_UINT(nrval);
+       TR7_VECTOR_ITEM(vprog, Program_Idx_nParams) = TR7_FROM_INT(dotted ? -nparams : nparams);
+       TR7_VECTOR_ITEM(vprog, Program_Idx_nLocals) = TR7_FROM_INT(nlocals);
+@@ -18265,6 +18293,8 @@
+       }
+ #endif
+ #endif
++      /* record it when filled: recording may start a GC */
++      prog = push_recent_cell(tsc, vprog);
+    }
+    return prog;
+ }
+@@ -21744,6 +21774,7 @@
+ 
+ #if USE_TR7_DEBUG && DEBUG_LINES
+    push_recent_alloc(tsc, filename); /*TODO remove that line when possible */
++   push_recent_alloc(tsc, linetrack);
+    cpl_init(&cpl, tsc, &error, filename, linetrack);
+ #else
+    cpl_init(&cpl, tsc, &error);
+@@ -21823,6 +21854,8 @@
+    tsc->symbols_set = TR7_NIL;
+    tsc->c_nest = TR7_NIL;
+    tsc->c_holds = TR7_NIL;
++   tsc->called_prog = TR7_NIL;
++   tsc->called_link = TR7_NIL;
+    tsc->datums = TR7_NIL;
+ #if USE_TR7_DEBUG && DEBUG_LINES
+    tsc->last_line = 0;
+@@ -21910,6 +21943,8 @@
+    tsc->datums = TR7_NIL;
+    tsc->c_nest = TR7_NIL;
+    tsc->c_holds = TR7_NIL;
++   tsc->called_prog = TR7_NIL;
++   tsc->called_link = TR7_NIL;
+ #if USE_TR7_DEBUG && DEBUG_LINES
+    tsc->last_line = 0;
+    tsc->line_starts = TR7_NIL;

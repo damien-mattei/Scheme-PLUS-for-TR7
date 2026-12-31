@@ -1,0 +1,7 @@
+#!/bin/bash
+# Runs a program converted by Scheme+ for TR7 : tr7+ program.scm [arguments]
+# (tr7i -1 program.scm [arguments] does the same) ; tr7i is the one of the last make (.tr7) , or the one of $TR7
+D=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+S=${TR7:-$(cat "$D/.tr7" 2>/dev/null)}
+[ $# = 0 ] && { echo "usage : tr7+ program.scm [arguments]" >&2; exit 2; }
+exec "${S:-tr7i}" -1 "$@"
